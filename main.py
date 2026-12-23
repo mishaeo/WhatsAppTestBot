@@ -1,102 +1,62 @@
 import os
+import time
 import httpx
 from fastapi import FastAPI, Request, Response, HTTPException
 
 app = FastAPI()
 
-VERIFY_TOKEN = os.getenv("VERIFY_TOKEN")
+VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "")
 WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN", "")
 PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID", "")
+GRAPH_VERSION = os.getenv("GRAPH_VERSION", "v21.0")
 
-GRAPH_URL = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
-
-
-# =====================================================================
-# ТЕКСТЫ БОТА (на немецком)
-# Всё, что в квадратных скобках [ ... ], нужно заменить реальными данными
-# автошколы. Перед деплоем найдите в файле символ "[" и проверьте.
-# =====================================================================
-
-WELCOME = (
-    "👋 Willkommen bei der Fahrschule [Name der Fahrschule]!\n\n"
-    "Ich bin Ihr digitaler Assistent und beantworte gern Ihre Fragen.\n"
-    "Bitte wählen Sie ein Thema aus dem Menü."
-)
-
-UNSUPPORTED = (
-    "Entschuldigung, ich kann leider nur Textnachrichten verstehen. "
-    "Bitte nutzen Sie das Menü."
-)
-
-# Ответы. Ключ = id пункта меню.
-ANSWERS = {
+# Единый источник тем: id -> (title, description, answer)
+TOPICS = {
     "klassen": (
+        "Führerscheinklassen",
+        "Welche Klassen gibt es?",
         "🚗 *Führerscheinklassen*\n\n"
-        "• *B* – Pkw (ab 18 Jahren, mit BF17 ab 17)\n"
+        "• *B* – Pkw (ab 18, mit BF17 ab 17)\n"
         "• *BE* – Pkw mit Anhänger\n"
-        "• *A1* – Leichtkraftrad (ab 16 Jahren)\n"
-        "• *A2* – Motorrad bis 35 kW (ab 18 Jahren)\n"
-        "• *A* – Motorrad unbeschränkt (ab 24 Jahren, nach Stufenaufstieg ab 20)\n"
-        "• *AM* – Moped (ab 16 Jahren)\n\n"
-        "Folgende Klassen bieten wir an: [Klassen anpassen]\n"
-        "Gern beraten wir Sie persönlich."
+        "• *A1 / A2 / A / AM*\n\n"
+        "Anpassen: [Klassen der Fahrschule]",
     ),
     "unterlagen": (
+        "Unterlagen",
+        "Was Sie zur Anmeldung brauchen",
         "📄 *Benötigte Unterlagen*\n\n"
-        "• Personalausweis oder Reisepass (ggf. Aufenthaltstitel)\n"
+        "• Ausweis / Reisepass (ggf. Aufenthaltstitel)\n"
         "• Biometrisches Passfoto\n"
-        "• Sehtest (bei einem Optiker oder einer anerkannten Stelle)\n"
-        "• Bescheinigung über den Erste-Hilfe-Kurs\n"
-        "• Bei Minderjährigen: Einverständniserklärung der Eltern\n\n"
-        "Den Antrag auf Fahrerlaubnis stellen Sie bei der Führerscheinstelle. "
-        "Dabei helfen wir Ihnen gern."
+        "• Sehtest & Erste-Hilfe-Kurs\n"
+        "• Bei Minderjährigen: Einverständnis der Eltern\n\n"
+        "Originale bringen Sie bitte ins Büro mit.",
     ),
     "theorie": (
+        "Theorieunterricht",
+        "Zeiten des Theorieunterrichts",
         "📚 *Theorieunterricht*\n\n"
-        "• [Montag]: [18:00–19:30 Uhr]\n"
-        "• [Mittwoch]: [18:00–19:30 Uhr]\n"
-        "• [Samstag]: [10:00–11:30 Uhr]\n\n"
-        "Der Einstieg ist jederzeit möglich. "
-        "Eine Anmeldung ist nicht nötig, bitte kommen Sie einfach vorbei."
+        "• [Mo/Mi/Sa]: [Uhrzeiten]\n"
+        "Einstieg jederzeit nach Absprache.",
     ),
     "adresse": (
-        "📍 *Unsere Adresse*\n\n"
-        "Fahrschule [Name]\n"
-        "[Straße und Hausnummer]\n"
-        "[PLZ] [Stadt]\n\n"
-        "Telefon: [Telefonnummer]\n"
-        "Anfahrt: [Hinweis zu Parkplätzen / ÖPNV]"
+        "Adresse",
+        "So finden Sie uns",
+        "📍 *Fahrschule [Name]*\n[Straße], [PLZ] Stuttgart\nTel: [Nummer]",
     ),
     "zeiten": (
-        "🕒 *Öffnungszeiten*\n\n"
-        "Montag–Freitag: [09:00–18:00 Uhr]\n"
-        "Samstag: [10:00–13:00 Uhr]\n"
-        "Sonntag: geschlossen"
+        "Öffnungszeiten",
+        "Wann wir für Sie da sind",
+        "🕒 *Öffnungszeiten*\nMo–Fr: [09–18], Sa: [10–13], So: geschlossen",
     ),
     "preise": (
-        "💶 *Preise (Klasse B)*\n\n"
-        "• Grundbetrag: [XXX] €\n"
-        "• Fahrstunde (45 Min.): [XX] €\n"
-        "• Sonderfahrt (Überland/Autobahn/Nacht): [XX] €\n"
-        "• Prüfungsvorstellung Theorie: [XX] €\n"
-        "• Prüfungsvorstellung Praxis: [XXX] €\n"
-        "• Gebühren TÜV/DEKRA und Führerscheinstelle: nach aktueller Gebührenordnung\n\n"
-        "Die Anzahl der Fahrstunden ist individuell. "
-        "Für ein genaues Angebot sprechen Sie uns gern an."
+        "Preise",
+        "Kosten für den Führerschein",
+        "💶 *Preise (Klasse B)*\n"
+        "Grundbetrag: [XXX] €, Fahrstunde: [XX] €.\n"
+        "Finales Angebot nach Beratung.",
     ),
 }
 
-# Пункты меню: (id, заголовок до 24 символов, описание до 72 символов)
-MENU_ITEMS = [
-    ("klassen", "Führerscheinklassen", "Welche Klassen gibt es?"),
-    ("unterlagen", "Unterlagen", "Was Sie zur Anmeldung brauchen"),
-    ("theorie", "Theorieunterricht", "Zeiten des Theorieunterrichts"),
-    ("adresse", "Adresse", "So finden Sie uns"),
-    ("zeiten", "Öffnungszeiten", "Wann wir für Sie da sind"),
-    ("preise", "Preise", "Kosten für den Führerschein"),
-]
-
-# Ключевые слова в свободном тексте -> id ответа
 KEYWORDS = {
     "preis": "preise",
     "kosten": "preise",
@@ -110,33 +70,50 @@ KEYWORDS = {
     "klasse": "klassen",
 }
 
+WELCOME = "👋 Willkommen bei der Fahrschule [Name]!\nBitte wählen Sie ein Thema."
+UNSUPPORTED = "Bitte nutzen Sie das Menü oder schreiben Sie kurz Ihr Anliegen."
 
-# =====================================================================
-# ОТПРАВКА СООБЩЕНИЙ (выход: ваш сервер -> Meta)
-# =====================================================================
+# Простой TTL-кэш для защиты от дублей webhook (на 1 инстансе Railway)
+SEEN_IDS: dict[str, float] = {}
+SEEN_TTL_SEC = 600
+
+
+def is_duplicate(msg_id: str | None) -> bool:
+    if not msg_id:
+        return False
+    now = time.monotonic()
+    expired = [k for k, exp in SEEN_IDS.items() if exp < now]
+    for k in expired:
+        del SEEN_IDS[k]
+    if msg_id in SEEN_IDS:
+        return True
+    SEEN_IDS[msg_id] = now + SEEN_TTL_SEC
+    return False
+
+
+def messages_url() -> str:
+    return f"https://graph.facebook.com/{GRAPH_VERSION}/{PHONE_NUMBER_ID}/messages"
+
 
 async def send_payload(payload: dict):
+    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
+        print("Missing WHATSAPP_TOKEN or PHONE_NUMBER_ID")
+        return
     headers = {"Authorization": f"Bearer {WHATSAPP_TOKEN}"}
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.post(GRAPH_URL, json=payload, headers=headers)
-        if not response.is_success:
-            print("Ошибка отправки:", response.status_code, response.text)
+            resp = await client.post(messages_url(), json=payload, headers=headers)
+        if not resp.is_success:
+            print("WA send error:", resp.status_code, resp.text)
     except httpx.HTTPError as e:
-        print("Сетевая ошибка:", repr(e))
-
-
-async def send_text(to: str, body: str):
-    await send_payload({
-        "messaging_product": "whatsapp",
-        "to": to,
-        "type": "text",
-        "text": {"body": body},
-    })
+        print("WA network error:", repr(e))
 
 
 async def send_menu(to: str, body: str = WELCOME):
-    """Список-меню. Пользователь нажимает кнопку и выбирает пункт."""
+    rows = [
+        {"id": k, "title": title[:24], "description": desc[:72]}
+        for k, (title, desc, _) in TOPICS.items()
+    ]
     await send_payload({
         "messaging_product": "whatsapp",
         "to": to,
@@ -144,105 +121,89 @@ async def send_menu(to: str, body: str = WELCOME):
         "interactive": {
             "type": "list",
             "body": {"text": body},
-            "action": {
-                "button": "Menü öffnen",  # до 20 символов
-                "sections": [{
-                    "title": "Themen",
-                    "rows": [
-                        {"id": i, "title": t, "description": d}
-                        for i, t, d in MENU_ITEMS
-                    ],
-                }],
-            },
+            "action": {"button": "Menü öffnen", "sections": [{"title": "Themen", "rows": rows}]},
         },
     })
 
 
-async def send_answer(to: str, answer_id: str):
-    """Ответ + кнопка «Zurück zum Menü»."""
+async def send_answer(to: str, topic_id: str):
+    topic = TOPICS.get(topic_id)
+    if not topic:
+        await send_menu(to, "Wie kann ich Ihnen helfen?")
+        return
     await send_payload({
         "messaging_product": "whatsapp",
         "to": to,
         "type": "interactive",
         "interactive": {
             "type": "button",
-            "body": {"text": ANSWERS[answer_id]},
+            "body": {"text": topic[2]},
             "action": {
-                "buttons": [
-                    {"type": "reply", "reply": {"id": "menu", "title": "Zurück zum Menü"}}
-                ]
+                "buttons": [{"type": "reply", "reply": {"id": "menu", "title": "Zurück zum Menü"}}]
             },
         },
     })
 
 
-# =====================================================================
-# ЛОГИКА: что делать с входящим сообщением
-# =====================================================================
-
 async def handle_message(message: dict):
+    if is_duplicate(message.get("id")):
+        return
+
     phone = message["from"]
     msg_type = message["type"]
 
-    # 1. Пользователь написал текст
     if msg_type == "text":
         text = message["text"]["body"].strip().lower()
-
-        for keyword, answer_id in KEYWORDS.items():
-            if keyword in text:
-                await send_answer(phone, answer_id)
+        for kw, topic_id in KEYWORDS.items():
+            if kw in text:
+                await send_answer(phone, topic_id)
                 return
-
-        # Не нашли ключевое слово (привет, hallo, что угодно) -> приветствие и меню
         await send_menu(phone)
 
-    # 2. Пользователь нажал кнопку или выбрал пункт списка
     elif msg_type == "interactive":
-        interactive = message["interactive"]
-        reply = interactive.get("list_reply") or interactive.get("button_reply")
+        reply = (
+            message["interactive"].get("list_reply")
+            or message["interactive"].get("button_reply")
+        )
         if not reply:
             return
-
         action_id = reply["id"]
-        if action_id in ANSWERS:
+        if action_id in TOPICS:
             await send_answer(phone, action_id)
-        else:  # "menu" или неизвестный id
+        else:
             await send_menu(phone, "Wie kann ich Ihnen noch helfen?")
 
-    # 3. Фото, голосовые и т.д.
     else:
-        await send_text(phone, UNSUPPORTED)
+        await send_payload({
+            "messaging_product": "whatsapp",
+            "to": phone,
+            "type": "text",
+            "text": {"body": UNSUPPORTED},
+        })
 
 
-# =====================================================================
-# ВЕБХУК (вход: Meta -> ваш сервер)
-# =====================================================================
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
 
 @app.get("/webhook")
 async def verify_webhook(request: Request):
-    params = request.query_params
-    mode = params.get("hub.mode")
-    token = params.get("hub.verify_token")
-    challenge = params.get("hub.challenge")
-
-    if mode == "subscribe" and token == VERIFY_TOKEN:
-        return Response(content=challenge, media_type="text/plain")
-
+    p = request.query_params
+    if p.get("hub.mode") == "subscribe" and p.get("hub.verify_token") == VERIFY_TOKEN:
+        return Response(content=p.get("hub.challenge", ""), media_type="text/plain")
     raise HTTPException(status_code=403, detail="Verification failed")
 
 
 @app.post("/webhook")
 async def receive_message(request: Request):
     data = await request.json()
-
     try:
-        value = data["entry"][0]["changes"][0]["value"]
-
-        # Только сообщения, статусы доставки пропускаем
-        for message in value.get("messages", []):
-            await handle_message(message)
-
-    except (KeyError, IndexError) as e:
-        print("Ошибка разбора:", repr(e))
-
+        for entry in data.get("entry", []):
+            for change in entry.get("changes", []):
+                value = change.get("value", {})
+                for message in value.get("messages", []):
+                    await handle_message(message)
+    except (KeyError, TypeError) as e:
+        print("Webhook parse error:", repr(e))
     return {"status": "ok"}
